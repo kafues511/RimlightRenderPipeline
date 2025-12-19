@@ -74,9 +74,7 @@ void MainPS(
 #if HORIZONTAL_PASS
 	OutColor = RimlightWeight;
 #else
-	float4 SceneColor = CalcFullSceneColor(Input.UV);
-
-	OutColor.rgb = lerp(SceneColor.rgb, SceneColor.rgb * Color, RimlightWeight.r);
-	OutColor.a = SceneColor.a;
+	OutColor.rgb = lerp(float3(1.0, 1.0, 1.0), Color, RimlightWeight.r);
+	OutColor.a = 1.0;
 #endif  // HORIZONTAL_PASS
 }

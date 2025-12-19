@@ -112,6 +112,7 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 		return MoveTemp(Output);
 	}
 
+	if (FinalRimlightSettings.Type == ERimlightType::Simple)
 	{
 		FRDGTextureDesc OutputDesc = SceneColorOutput.TextureSRV->Desc.Texture->Desc;
 		OutputDesc.Dimension = ETextureDimension::Texture2D;
@@ -167,8 +168,15 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 	}
 	else if (FinalRimlightSettings.Type == ERimlightType::Blur)
 	{
-		FRDGTextureRef RimlightWeightTexture, RimlightBlurHorizontalTexture;
+		FRDGTextureRef RimlightDepthTexture, RimlightWeightTexture, RimlightBlurHorizontalTexture;
 		{
+			FRDGTextureDesc RimlightDepthDesc = FRDGTextureDesc::Create2D(
+				SceneColorOutput.TextureSRV->Desc.Texture->Desc.Extent,
+				PF_DepthStencil,
+				FClearValueBinding(0.0, 255u),
+				TexCreate_DepthStencilTargetable);
+			RimlightDepthTexture = GraphBuilder.CreateTexture(RimlightDepthDesc, TEXT("Rimlight.Depth"));
+
 			FRDGTextureDesc RimlightWeightDesc = FRDGTextureDesc::Create2D(
 				SceneColorOutput.TextureSRV->Desc.Texture->Desc.Extent,
 				PF_R8G8,
@@ -199,7 +207,8 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 			PassParameters->Bias = FinalRimlightSettings.Bias;
 			PassParameters->Color = FVector3f(FinalRimlightSettings.Color);
 			PassParameters->RenderTargets[0] = FRenderTargetBinding(RimlightWeightTexture, ERenderTargetLoadAction::EClear);
-
+			PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(RimlightDepthTexture, ERenderTargetLoadAction::ENoAction, ERenderTargetLoadAction::EClear, FExclusiveDepthStencil::DepthNop_StencilWrite);
+			
 			AddDrawScreenPass(
 				GraphBuilder,
 				RDG_EVENT_NAME("RimlightWeight"),
@@ -209,7 +218,10 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 				VertexShader,
 				PixelShader,
 				TStaticBlendState<CW_RG>::GetRHI(),
-				TStaticDepthStencilState<false, CF_Always>::GetRHI(),
+				TStaticDepthStencilState<
+					false, CF_Always,
+					true,  CF_Always, SO_Keep, SO_Keep, SO_Replace,
+					false, CF_Always, SO_Keep, SO_Keep, SO_Replace>::GetRHI(),
 				PassParameters);
 		}
 
@@ -228,6 +240,7 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 			PassParameters->Color = FVector3f(FinalRimlightSettings.Color);
 			PassParameters->RimlightWeightTexture = RimlightWeightTexture;
 			PassParameters->RenderTargets[0] = FRenderTargetBinding(RimlightBlurHorizontalTexture, ERenderTargetLoadAction::EClear);
+			PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(RimlightDepthTexture, ERenderTargetLoadAction::ENoAction, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthNop_StencilRead);
 
 			AddDrawScreenPass(
 				GraphBuilder,
@@ -238,7 +251,10 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 				VertexShader,
 				PixelShader,
 				TStaticBlendState<CW_RG>::GetRHI(),
-				TStaticDepthStencilState<false, CF_Always>::GetRHI(),
+				TStaticDepthStencilState<
+					false, CF_Always,
+					true,  CF_Equal,  SO_Keep, SO_Keep, SO_Keep,
+					false, CF_Always, SO_Keep, SO_Keep, SO_Keep>::GetRHI(),
 				PassParameters);
 		}
 
@@ -257,6 +273,7 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 			PassParameters->Color = FVector3f(FinalRimlightSettings.Color);
 			PassParameters->RimlightWeightTexture = RimlightBlurHorizontalTexture;
 			PassParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
+			PassParameters->RenderTargets.DepthStencil = FDepthStencilBinding(RimlightDepthTexture, ERenderTargetLoadAction::ENoAction, ERenderTargetLoadAction::ELoad, FExclusiveDepthStencil::DepthNop_StencilRead);
 
 			AddDrawScreenPass(
 				GraphBuilder,
@@ -266,8 +283,11 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 				InputViewport,
 				VertexShader,
 				PixelShader,
-				TStaticBlendState<>::GetRHI(),
-				TStaticDepthStencilState<false, CF_Always>::GetRHI(),
+				TStaticBlendState<CW_RGB, BO_Add, BF_DestColor, BF_Zero, BO_Add, BF_One, BF_Zero>::GetRHI(),
+				TStaticDepthStencilState<
+					false, CF_Always,
+					true,  CF_Equal,  SO_Keep, SO_Keep, SO_Keep,
+					false, CF_Always, SO_Keep, SO_Keep, SO_Keep>::GetRHI(),
 				PassParameters);
 		}
 	}

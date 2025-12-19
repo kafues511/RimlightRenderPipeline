@@ -54,14 +54,22 @@ WEIGHT_TYPE CalculateRimlightWeight(FScreenVertexOutput Input)
 	BRANCH
 	if (ShadingModelID != SHADINGMODELID_UNLIT)
 	{
+	#if RIMLIGHT_TYPE == RIMLIGHT_TYPE_BLUR
+		discard;
+	#else
 		return (WEIGHT_TYPE)0.0;  // Unlit以外のピクセルにはリムを引かない
+	#endif  // RIMLIGHT_TYPE
 	}
 
 	float SceneDepth = CalcSceneDepth(BufferUV);
 	BRANCH
 	if (SceneDepth > 10000.0)
 	{
+	#if RIMLIGHT_TYPE == RIMLIGHT_TYPE_BLUR
+		discard;
+	#else
 		return (WEIGHT_TYPE)0.0;  // たぶんお空はUnlitだから距離で切り捨てる
+	#endif  // RIMLIGHT_TYPE
 	}
 
 	float2 ScreenPosition = SvPositionToScreenPosition(Input.Position).xy;
