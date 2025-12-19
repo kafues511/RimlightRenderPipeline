@@ -52,11 +52,20 @@ float CalculateRimlightWeight(FScreenVertexOutput Input)
 		return 0.0;  // たぶんお空はUnlitだから距離で切り捨てる
 	}
 
+	float2 ScreenPosition = SvPositionToScreenPosition(Input.Position).xy;
+	float3 TranslatedWorldPosition = mul(float4(GetScreenPositionForProjectionType(ScreenPosition, SceneDepth), SceneDepth, 1.0), View.ScreenToTranslatedWorld).xyz;
 	float2 EdgeXY = float2(0.0, 0.0);
 	UNROLL
 	for (uint i = 0u; i < kMaxOffsets; ++i)
 	{
+	#if WORLD_SPACE_UNIT
+		float4 ClipPos = mul(float4(TranslatedWorldPosition, 1.0), View.TranslatedWorldToClip);
+		ClipPos.xy += mul((float2x2)View.ViewToClip, Radius * GetOffset(i));
+		ClipPos.xy /= ClipPos.w;
+		float2 NewBufferUV = ViewportUVToBufferUV(ClipPos.xy * float2(0.5, -0.5) + float2(0.5, 0.5));
+	#else
 		float2 NewBufferUV = BufferUV + ViewportUVToBufferUV(Radius * GetOffset(i) * View.ViewSizeAndInvSize.zw);
+	#endif  // WORLD_SPACE_UNIT
 		float2 NewClampedUV = clamp(NewBufferUV, View.BufferBilinearUVMinMax.xy, View.BufferBilinearUVMinMax.zw);
 		float NewSceneDepth = CalcSceneDepth(NewClampedUV);
 		EdgeXY += NewSceneDepth.rr * GetSobel(i);
@@ -71,6 +80,10 @@ void MainPS(
 	FScreenVertexOutput Input,
 	out float4 OutColor : SV_Target0)
 {
+#if WORLD_SPACE_UNIT
+	ResolvedView = ResolveView();
+#endif  // WORLD_SPACE_UNIT
+
 	float RimlightWeight = CalculateRimlightWeight(Input);
 	float4 SceneColor = CalcFullSceneColor(Input.UV);
 

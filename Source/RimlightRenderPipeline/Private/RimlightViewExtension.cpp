@@ -15,6 +15,9 @@ public:
 	DECLARE_GLOBAL_SHADER(FRimlightPS);
 	SHADER_USE_PARAMETER_STRUCT(FRimlightPS, FGlobalShader);
 
+	class FWorldSpaceUnit : SHADER_PERMUTATION_BOOL("WORLD_SPACE_UNIT");
+	using FPermutationDomain = TShaderPermutationDomain<FWorldSpaceUnit>;
+
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureShaderParameters, SceneTextures)
@@ -107,8 +110,11 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 	FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(View.GetFeatureLevel());
 
 	{
+		FRimlightPS::FPermutationDomain PermutationVector;
+		PermutationVector.Set<FRimlightPS::FWorldSpaceUnit>(FinalRimlightSettings.bWorldSpaceRadiusUnit);
+
 		TShaderMapRef<FScreenVS> VertexShader(ShaderMap);
-		TShaderMapRef<FRimlightPS> PixelShader(ShaderMap);
+		TShaderMapRef<FRimlightPS> PixelShader(ShaderMap, PermutationVector);
 
 		FRimlightPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FRimlightPS::FParameters>();
 		PassParameters->View = View.ViewUniformBuffer;

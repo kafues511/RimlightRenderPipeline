@@ -44,6 +44,14 @@ public:
 	float Radius = 1.0f;
 
 	/**
+	 * @brief 線の太さの単位をワールド単位にするか
+	 * trueの場合はワールド単位, falseの場合はスクリーンスペース単位
+	 * ワールド単位にすると画面サイズが変わっても太さを保てます。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rimlight Settings", meta = (DisplayName = "World Space Radius Unit / 線の太さの単位をワールド単位にするか"))
+	bool bWorldSpaceRadiusUnit = false;
+
+	/**
 	 * @brief リムライトのバイアス
 	 * 値を上げるとリムが描かれる範囲を狭められます。
 	 * 値を小さくするとリムが描かれる範囲が広がりますが、アーティファクトが発生しやすいです。
