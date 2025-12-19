@@ -1,0 +1,82 @@
+// Copyright © 2024-2025 kafues511 All Rights Reserved.
+
+/*=============================================================================
+	RimlightBlur.usf: セパレートなガウスブラーパス
+=============================================================================*/
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/SceneTexturesCommon.ush"
+#include "/Engine/Private/DeferredShadingCommon.ush"
+
+#if HORIZONTAL_PASS
+#define OUTPUT_TYPE float2
+#else
+#define OUTPUT_TYPE float4
+#endif  // HORIZONTAL_PASS
+
+uint Kernel;
+float Sigma;
+float3 Color;
+
+Texture2D RimlightWeightTexture;
+
+#define CalcWeight(Value, Sigma) (1.0 / (sqrt(PI * 2.0) * Sigma) * exp(-Pow2(Value) / (2.0 * Pow2(Sigma))))
+
+float2 CalculateRimlightWeight(FScreenVertexOutput Input)
+{
+	float2 BufferUV = Input.UV;
+	float2 Rimlight = Texture2DSampleLevel(RimlightWeightTexture, GlobalPointClampedSampler, BufferUV, 0).rg;
+
+	BRANCH
+	if (Rimlight.y == 0.0)
+	{
+		return Rimlight;  // このピクセルがUnlitじゃないならブラーする必要ない
+	}
+
+	float Weight = CalcWeight(0.0, Sigma);
+	float Color = Rimlight.x * Weight;
+
+	LOOP
+	for (uint i = 1u; i < Kernel; i++)
+	{
+		float4 NewBufferUV;
+	#if HORIZONTAL_PASS
+		NewBufferUV.xy = BufferUV + ViewportUVToBufferUV(float2( float(i), 0.0) * View.ViewSizeAndInvSize.zw);
+		NewBufferUV.zw = BufferUV + ViewportUVToBufferUV(float2(-float(i), 0.0) * View.ViewSizeAndInvSize.zw);
+	#else
+		NewBufferUV.xy = BufferUV + ViewportUVToBufferUV(float2(0.0,  float(i)) * View.ViewSizeAndInvSize.zw);
+		NewBufferUV.zw = BufferUV + ViewportUVToBufferUV(float2(0.0, -float(i)) * View.ViewSizeAndInvSize.zw);
+	#endif  // HORIZONTAL_PASS
+
+		float4 NewClampedUV;
+		NewClampedUV.xy = clamp(NewBufferUV.xy, View.BufferBilinearUVMinMax.xy, View.BufferBilinearUVMinMax.zw);
+		NewClampedUV.zw = clamp(NewBufferUV.zw, View.BufferBilinearUVMinMax.xy, View.BufferBilinearUVMinMax.zw);
+
+		float NewWeight = CalcWeight(float(i), Sigma);
+
+		float2 NewColor0 = Texture2DSampleLevel(RimlightWeightTexture, GlobalPointClampedSampler, NewClampedUV.xy, 0).rg;
+		float2 NewColor1 = Texture2DSampleLevel(RimlightWeightTexture, GlobalPointClampedSampler, NewClampedUV.zw, 0).rg;
+		Color += NewColor0.x * NewWeight * NewColor0.y;
+		Color += NewColor1.x * NewWeight * NewColor1.y;
+		Weight += NewWeight * NewColor0.y + NewWeight * NewColor1.y;
+	}
+
+	float InvWeight = (Weight > 0.0) ? 1.0 / Weight : 0.0;
+	return float2(Color * InvWeight, 1.0);
+}
+
+void MainPS(
+	FScreenVertexOutput Input,
+	out OUTPUT_TYPE OutColor : SV_Target0)
+{
+	float2 RimlightWeight = CalculateRimlightWeight(Input);
+
+#if HORIZONTAL_PASS
+	OutColor = RimlightWeight;
+#else
+	float4 SceneColor = CalcFullSceneColor(Input.UV);
+
+	OutColor.rgb = lerp(SceneColor.rgb, SceneColor.rgb * Color, RimlightWeight.r);
+	OutColor.a = SceneColor.a;
+#endif  // HORIZONTAL_PASS
+}

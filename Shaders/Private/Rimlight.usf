@@ -8,6 +8,10 @@
 #include "/Engine/Private/SceneTexturesCommon.ush"
 #include "/Engine/Private/DeferredShadingCommon.ush"
 
+// see RimlightSettingsDataAsset.h
+#define RIMLIGHT_TYPE_SIMPLE (0)
+#define RIMLIGHT_TYPE_BLUR   (1)
+
 static const uint   kMaxOffsets = 8;
 static const float4 kOffsetAndSobels[kMaxOffsets] =
 {
@@ -25,6 +29,14 @@ static const float4 kOffsetAndSobels[kMaxOffsets] =
 #define GetOffset(Index) (kOffsetAndSobels[Index].xy)
 #define GetSobel(Index)  (kOffsetAndSobels[Index].zw)
 
+#if RIMLIGHT_TYPE == RIMLIGHT_TYPE_BLUR
+#define WEIGHT_TYPE float2
+#define OUTPUT_TYPE float2
+#else
+#define WEIGHT_TYPE float
+#define OUTPUT_TYPE float4
+#endif  // RIMLIGHT_TYPE
+
 float Radius;
 float Bias;
 float3 Color;
@@ -34,7 +46,7 @@ uint CalcShadingModelID(float2 ScreenUV)
 	return DecodeShadingModelId(Texture2DSampleLevel(SceneTexturesStruct.GBufferBTexture, SceneTexturesStruct_GBufferBTextureSampler, ScreenUV, 0).a);
 }
 
-float CalculateRimlightWeight(FScreenVertexOutput Input)
+WEIGHT_TYPE CalculateRimlightWeight(FScreenVertexOutput Input)
 {
 	float2 BufferUV = Input.UV;
 	uint ShadingModelID = CalcShadingModelID(BufferUV);
@@ -42,14 +54,14 @@ float CalculateRimlightWeight(FScreenVertexOutput Input)
 	BRANCH
 	if (ShadingModelID != SHADINGMODELID_UNLIT)
 	{
-		return 0.0;  // Unlit以外のピクセルにはリムを引かない
+		return (WEIGHT_TYPE)0.0;  // Unlit以外のピクセルにはリムを引かない
 	}
 
 	float SceneDepth = CalcSceneDepth(BufferUV);
 	BRANCH
 	if (SceneDepth > 10000.0)
 	{
-		return 0.0;  // たぶんお空はUnlitだから距離で切り捨てる
+		return (WEIGHT_TYPE)0.0;  // たぶんお空はUnlitだから距離で切り捨てる
 	}
 
 	float2 ScreenPosition = SvPositionToScreenPosition(Input.Position).xy;
@@ -73,20 +85,29 @@ float CalculateRimlightWeight(FScreenVertexOutput Input)
 
 	float EdgeStrength = length(EdgeXY);
 	EdgeStrength = step(Bias, EdgeStrength);
+#if RIMLIGHT_TYPE == RIMLIGHT_TYPE_BLUR
+	return WEIGHT_TYPE(EdgeStrength, 1.0);
+#else
 	return EdgeStrength;
+#endif  // RIMLIGHT_TYPE
 }
 
 void MainPS(
 	FScreenVertexOutput Input,
-	out float4 OutColor : SV_Target0)
+	out OUTPUT_TYPE OutColor : SV_Target0)
 {
 #if WORLD_SPACE_UNIT
 	ResolvedView = ResolveView();
 #endif  // WORLD_SPACE_UNIT
 
-	float RimlightWeight = CalculateRimlightWeight(Input);
+	WEIGHT_TYPE RimlightWeight = CalculateRimlightWeight(Input);
+
+#if RIMLIGHT_TYPE == RIMLIGHT_TYPE_BLUR
+	OutColor = RimlightWeight;
+#else
 	float4 SceneColor = CalcFullSceneColor(Input.UV);
 
 	OutColor.rgb = lerp(SceneColor.rgb, SceneColor.rgb * Color, RimlightWeight);
 	OutColor.a = SceneColor.a;
+#endif  // RIMLIGHT_TYPE
 }

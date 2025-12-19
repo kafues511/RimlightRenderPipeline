@@ -20,6 +20,8 @@ enum class ERimlightType : uint8
 	 * @brief リムを書いた後にブラーを適用する
 	 */
 	Blur,
+
+	MAX UMETA(Hidden)
 };
 
 /**
@@ -58,6 +60,21 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rimlight Settings", meta = (DisplayName = "Bias"))
 	float Bias = 1.0f;
+
+	/**
+	 * @brief ぼかしの範囲
+	 * 値が大きいと広範囲になるため負荷が高いです。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rimlight Settings", meta = (DisplayName = "Kernel", EditCondition = "Type == ERimlightType::Blur"))
+	int32 Kernel = 16;
+
+	/**
+	 * @brief ぼかし度合い
+	 * 値が小さいほどくっきりします。
+	 * 値が大きいほどぼやけます。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Rimlight Settings", meta = (DisplayName = "Sigma", EditCondition = "Type == ERimlightType::Blur"))
+	float Sigma = 1.0f;
 
 	/**
 	 * @brief リムライトの色

@@ -16,7 +16,8 @@ public:
 	SHADER_USE_PARAMETER_STRUCT(FRimlightPS, FGlobalShader);
 
 	class FWorldSpaceUnit : SHADER_PERMUTATION_BOOL("WORLD_SPACE_UNIT");
-	using FPermutationDomain = TShaderPermutationDomain<FWorldSpaceUnit>;
+	class FRimlightType : SHADER_PERMUTATION_ENUM_CLASS("RIMLIGHT_TYPE", ERimlightType);
+	using FPermutationDomain = TShaderPermutationDomain<FWorldSpaceUnit, FRimlightType>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
@@ -33,7 +34,33 @@ public:
 	}
 };
 
+class FRimlightBlurPS : public FGlobalShader
+{
+public:
+	DECLARE_GLOBAL_SHADER(FRimlightBlurPS);
+	SHADER_USE_PARAMETER_STRUCT(FRimlightBlurPS, FGlobalShader);
+
+	class FHorizontalPass : SHADER_PERMUTATION_BOOL("HORIZONTAL_PASS");
+	using FPermutationDomain = TShaderPermutationDomain<FHorizontalPass>;
+
+	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
+		SHADER_PARAMETER_STRUCT_INCLUDE(FSceneTextureShaderParameters, SceneTextures)
+		SHADER_PARAMETER(uint32, Kernel)
+		SHADER_PARAMETER(float, Sigma)
+		SHADER_PARAMETER(FVector3f, Color)
+		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, RimlightWeightTexture)
+		RENDER_TARGET_BINDING_SLOTS()
+	END_SHADER_PARAMETER_STRUCT()
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5) || IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6);
+	}
+};
+
 IMPLEMENT_GLOBAL_SHADER(FRimlightPS, "/Plugin/RimlightRenderPipeline/Private/Rimlight.usf", "MainPS", SF_Pixel);
+IMPLEMENT_GLOBAL_SHADER(FRimlightBlurPS, "/Plugin/RimlightRenderPipeline/Private/RimlightBlur.usf", "MainPS", SF_Pixel);
 
 FRimlightViewExtension::FRimlightViewExtension(const FAutoRegister& AutoRegister, URimlightSubsystem* InRimlightSubsystem)
 	: FSceneViewExtensionBase(AutoRegister)
@@ -69,7 +96,7 @@ void FRimlightViewExtension::SubscribeToPostProcessingPass(EPostProcessingPass P
 FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuilder& GraphBuilder, const FSceneView& View, const FPostProcessMaterialInputs& Inputs)
 {
 	Inputs.Validate();
-	
+
 	const FScreenPassTextureSlice SceneColorOutput = Inputs.GetSceneColorOutput(EBlendableLocation::BL_SceneColorBeforeDOF);
 	const FScreenPassTexture SceneColor = FScreenPassTexture::CopyFromSlice(GraphBuilder, SceneColorOutput);
 
@@ -109,9 +136,11 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 
 	FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(View.GetFeatureLevel());
 
+	if (FinalRimlightSettings.Type == ERimlightType::Simple)
 	{
 		FRimlightPS::FPermutationDomain PermutationVector;
 		PermutationVector.Set<FRimlightPS::FWorldSpaceUnit>(FinalRimlightSettings.bWorldSpaceRadiusUnit);
+		PermutationVector.Set<FRimlightPS::FRimlightType>(FinalRimlightSettings.Type);
 
 		TShaderMapRef<FScreenVS> VertexShader(ShaderMap);
 		TShaderMapRef<FRimlightPS> PixelShader(ShaderMap, PermutationVector);
@@ -135,6 +164,112 @@ FScreenPassTexture FRimlightViewExtension::PostProcessPass_RenderThread(FRDGBuil
 			TStaticBlendState<>::GetRHI(),
 			TStaticDepthStencilState<false, CF_Always>::GetRHI(),
 			PassParameters);
+	}
+	else if (FinalRimlightSettings.Type == ERimlightType::Blur)
+	{
+		FRDGTextureRef RimlightWeightTexture, RimlightBlurHorizontalTexture;
+		{
+			FRDGTextureDesc RimlightWeightDesc = FRDGTextureDesc::Create2D(
+				SceneColorOutput.TextureSRV->Desc.Texture->Desc.Extent,
+				PF_R8G8,
+				FClearValueBinding::Black,
+				TexCreate_RenderTargetable | TexCreate_ShaderResource);
+			RimlightWeightTexture = GraphBuilder.CreateTexture(RimlightWeightDesc, TEXT("Rimlight.Weight"));
+
+			FRDGTextureDesc RimlightBlurHorizontalDesc = FRDGTextureDesc::Create2D(
+				SceneColorOutput.TextureSRV->Desc.Texture->Desc.Extent,
+				PF_R8G8,
+				FClearValueBinding::Black,
+				TexCreate_RenderTargetable | TexCreate_ShaderResource);
+			RimlightBlurHorizontalTexture = GraphBuilder.CreateTexture(RimlightBlurHorizontalDesc, TEXT("Rimlight.Blur.Horizontal"));
+		}
+
+		{
+			FRimlightPS::FPermutationDomain PermutationVector;
+			PermutationVector.Set<FRimlightPS::FWorldSpaceUnit>(FinalRimlightSettings.bWorldSpaceRadiusUnit);
+			PermutationVector.Set<FRimlightPS::FRimlightType>(FinalRimlightSettings.Type);
+
+			TShaderMapRef<FScreenVS> VertexShader(ShaderMap);
+			TShaderMapRef<FRimlightPS> PixelShader(ShaderMap, PermutationVector);
+
+			FRimlightPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FRimlightPS::FParameters>();
+			PassParameters->View = View.ViewUniformBuffer;
+			PassParameters->SceneTextures = Inputs.SceneTextures;
+			PassParameters->Radius = FinalRimlightSettings.Radius;
+			PassParameters->Bias = FinalRimlightSettings.Bias;
+			PassParameters->Color = FVector3f(FinalRimlightSettings.Color);
+			PassParameters->RenderTargets[0] = FRenderTargetBinding(RimlightWeightTexture, ERenderTargetLoadAction::EClear);
+
+			AddDrawScreenPass(
+				GraphBuilder,
+				RDG_EVENT_NAME("RimlightWeight"),
+				View,
+				OutputViewport,
+				InputViewport,
+				VertexShader,
+				PixelShader,
+				TStaticBlendState<CW_RG>::GetRHI(),
+				TStaticDepthStencilState<false, CF_Always>::GetRHI(),
+				PassParameters);
+		}
+
+		{
+			FRimlightBlurPS::FPermutationDomain PermutationVector;
+			PermutationVector.Set<FRimlightBlurPS::FHorizontalPass>(true);
+
+			TShaderMapRef<FScreenVS> VertexShader(ShaderMap);
+			TShaderMapRef<FRimlightBlurPS> PixelShader(ShaderMap, PermutationVector);
+
+			FRimlightBlurPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FRimlightBlurPS::FParameters>();
+			PassParameters->View = View.ViewUniformBuffer;
+			PassParameters->SceneTextures = Inputs.SceneTextures;
+			PassParameters->Kernel = static_cast<uint32>(FMath::Max(1, FinalRimlightSettings.Kernel));
+			PassParameters->Sigma = FMath::Max(0.0001f, FinalRimlightSettings.Sigma);
+			PassParameters->Color = FVector3f(FinalRimlightSettings.Color);
+			PassParameters->RimlightWeightTexture = RimlightWeightTexture;
+			PassParameters->RenderTargets[0] = FRenderTargetBinding(RimlightBlurHorizontalTexture, ERenderTargetLoadAction::EClear);
+
+			AddDrawScreenPass(
+				GraphBuilder,
+				RDG_EVENT_NAME("RimlightBlur (Horizontal)"),
+				View,
+				OutputViewport,
+				InputViewport,
+				VertexShader,
+				PixelShader,
+				TStaticBlendState<CW_RG>::GetRHI(),
+				TStaticDepthStencilState<false, CF_Always>::GetRHI(),
+				PassParameters);
+		}
+
+		{
+			FRimlightBlurPS::FPermutationDomain PermutationVector;
+			PermutationVector.Set<FRimlightBlurPS::FHorizontalPass>(false);
+
+			TShaderMapRef<FScreenVS> VertexShader(ShaderMap);
+			TShaderMapRef<FRimlightBlurPS> PixelShader(ShaderMap, PermutationVector);
+
+			FRimlightBlurPS::FParameters* PassParameters = GraphBuilder.AllocParameters<FRimlightBlurPS::FParameters>();
+			PassParameters->View = View.ViewUniformBuffer;
+			PassParameters->SceneTextures = Inputs.SceneTextures;
+			PassParameters->Kernel = static_cast<uint32>(FMath::Max(1, FinalRimlightSettings.Kernel));
+			PassParameters->Sigma = FMath::Max(0.0001f, FinalRimlightSettings.Sigma);
+			PassParameters->Color = FVector3f(FinalRimlightSettings.Color);
+			PassParameters->RimlightWeightTexture = RimlightBlurHorizontalTexture;
+			PassParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
+
+			AddDrawScreenPass(
+				GraphBuilder,
+				RDG_EVENT_NAME("RimlightBlur (Vertical)"),
+				View,
+				OutputViewport,
+				InputViewport,
+				VertexShader,
+				PixelShader,
+				TStaticBlendState<>::GetRHI(),
+				TStaticDepthStencilState<false, CF_Always>::GetRHI(),
+				PassParameters);
+		}
 	}
 
 	return MoveTemp(Output);
