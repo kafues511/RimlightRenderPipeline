@@ -1,0 +1,79 @@
+// Copyright © 2024-2025 kafues511 All Rights Reserved.
+
+/*=============================================================================
+	Rimlight.usf: リムライト
+=============================================================================*/
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/SceneTexturesCommon.ush"
+#include "/Engine/Private/DeferredShadingCommon.ush"
+
+static const uint   kMaxOffsets = 8;
+static const float4 kOffsetAndSobels[kMaxOffsets] =
+{
+	// xy: uv offset, zw: sobel parameter
+	float4(-1.0, -1.0, -1.0, -1.0),
+	float4(-1.0,  0.0,  0.0, -2.0),
+	float4(-1.0,  1.0,  1.0, -1.0),
+	float4( 0.0, -1.0, -2.0,  0.0),
+	float4( 0.0,  1.0,  2.0,  0.0),
+	float4( 1.0, -1.0, -1.0,  1.0),
+	float4( 1.0,  0.0,  0.0,  2.0),
+	float4( 1.0,  1.0,  1.0,  1.0),
+};
+
+#define GetOffset(Index) (kOffsetAndSobels[Index].xy)
+#define GetSobel(Index)  (kOffsetAndSobels[Index].zw)
+
+float Radius;
+float Bias;
+float3 Color;
+
+uint CalcShadingModelID(float2 ScreenUV)
+{
+	return DecodeShadingModelId(Texture2DSampleLevel(SceneTexturesStruct.GBufferBTexture, SceneTexturesStruct_GBufferBTextureSampler, ScreenUV, 0).a);
+}
+
+float CalculateRimlightWeight(FScreenVertexOutput Input)
+{
+	float2 BufferUV = Input.UV;
+	uint ShadingModelID = CalcShadingModelID(BufferUV);
+
+	BRANCH
+	if (ShadingModelID != SHADINGMODELID_UNLIT)
+	{
+		return 0.0;  // Unlit以外のピクセルにはリムを引かない
+	}
+
+	float SceneDepth = CalcSceneDepth(BufferUV);
+	BRANCH
+	if (SceneDepth > 10000.0)
+	{
+		return 0.0;  // たぶんお空はUnlitだから距離で切り捨てる
+	}
+
+	float2 EdgeXY = float2(0.0, 0.0);
+	UNROLL
+	for (uint i = 0u; i < kMaxOffsets; ++i)
+	{
+		float2 NewBufferUV = BufferUV + ViewportUVToBufferUV(Radius * GetOffset(i) * View.ViewSizeAndInvSize.zw);
+		float2 NewClampedUV = clamp(NewBufferUV, View.BufferBilinearUVMinMax.xy, View.BufferBilinearUVMinMax.zw);
+		float NewSceneDepth = CalcSceneDepth(NewClampedUV);
+		EdgeXY += NewSceneDepth.rr * GetSobel(i);
+	}
+
+	float EdgeStrength = length(EdgeXY);
+	EdgeStrength = step(Bias, EdgeStrength);
+	return EdgeStrength;
+}
+
+void MainPS(
+	FScreenVertexOutput Input,
+	out float4 OutColor : SV_Target0)
+{
+	float RimlightWeight = CalculateRimlightWeight(Input);
+	float4 SceneColor = CalcFullSceneColor(Input.UV);
+
+	OutColor.rgb = lerp(SceneColor.rgb, SceneColor.rgb * Color, RimlightWeight);
+	OutColor.a = SceneColor.a;
+}
